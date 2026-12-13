@@ -67,6 +67,30 @@ fn is_openai_responses_backend(base_url: &str) -> bool {
     url.contains("openai.com") || url.contains("chatgpt.com")
 }
 
+/// True for OpenCode's Go/Zen inference gateways. They reject requests that
+/// omit `x-opencode-session` and use it for routing and prompt caching.
+fn is_opencode_gateway(base_url: &str) -> bool {
+    base_url.to_ascii_lowercase().contains("opencode.ai")
+}
+
+/// Value for `x-opencode-session`: the conversation id when the caller stamped
+/// one, else the ACP session id. `None` for every other provider.
+fn opencode_session_id<'a>(
+    is_opencode: bool,
+    conv_id: &'a str,
+    session_id: &'a str,
+) -> Option<&'a str> {
+    if !is_opencode {
+        return None;
+    }
+    let id = if conv_id.is_empty() {
+        session_id
+    } else {
+        conv_id
+    };
+    (!id.is_empty()).then_some(id)
+}
+
 /// Rewrite `system` input roles to `developer` in place.
 ///
 /// The ChatGPT-hosted Codex backend refuses a `system` role outright, but
@@ -114,6 +138,8 @@ struct GrokRequestHeaders<'a> {
     agent_id: &'a str,
     deployment_id: Option<&'a str>,
     user_id: Option<&'a str>,
+    /// The endpoint is an OpenCode gateway, which requires `x-opencode-session`.
+    opencode: bool,
 }
 
 impl GrokRequestHeaders<'_> {
@@ -135,6 +161,9 @@ impl GrokRequestHeaders<'_> {
         }
         if let Some(id) = self.user_id.filter(|s| !s.is_empty()) {
             b = b.header("x-grok-user-id", id);
+        }
+        if let Some(id) = opencode_session_id(self.opencode, self.conv_id, self.session_id) {
+            b = b.header("x-opencode-session", id);
         }
         b
     }
@@ -1040,6 +1069,7 @@ impl SamplingClient {
             agent_id: payload.x_grok_agent_id.as_deref().unwrap_or_default(),
             deployment_id: payload.x_grok_deployment_id.as_deref(),
             user_id: payload.x_grok_user_id.as_deref(),
+            opencode: is_opencode_gateway(&self.base_url),
         };
         self.prepare_bearer().await;
         let SentRequest {
@@ -1178,6 +1208,7 @@ impl SamplingClient {
             agent_id: payload.x_grok_agent_id.as_deref().unwrap_or_default(),
             deployment_id: payload.x_grok_deployment_id.as_deref(),
             user_id: payload.x_grok_user_id.as_deref(),
+            opencode: is_opencode_gateway(&self.base_url),
         };
         self.prepare_bearer().await;
         let SentRequest {
@@ -1429,6 +1460,7 @@ impl SamplingClient {
             agent_id: request.x_grok_agent_id.as_deref().unwrap_or_default(),
             deployment_id: request.x_grok_deployment_id.as_deref(),
             user_id: request.x_grok_user_id.as_deref(),
+            opencode: is_opencode_gateway(&self.base_url),
         };
         let extra_tool_entries = std::mem::take(&mut request.extra_tool_entries);
         let mut request_body = serde_json::to_value(&request.inner).map_err(|e| {
@@ -1589,6 +1621,7 @@ impl SamplingClient {
             agent_id: request.x_grok_agent_id.as_deref().unwrap_or_default(),
             deployment_id: request.x_grok_deployment_id.as_deref(),
             user_id: request.x_grok_user_id.as_deref(),
+            opencode: is_opencode_gateway(&self.base_url),
         };
         let extra_tool_entries = std::mem::take(&mut request.extra_tool_entries);
         let mut request_body = serde_json::to_value(&request.inner).map_err(|e| {
@@ -1840,6 +1873,7 @@ impl SamplingClient {
             agent_id: request.x_grok_agent_id.as_deref().unwrap_or_default(),
             deployment_id: request.x_grok_deployment_id.as_deref(),
             user_id: request.x_grok_user_id.as_deref(),
+            opencode: is_opencode_gateway(&self.base_url),
         };
         self.prepare_bearer().await;
         let SentRequest {
@@ -1985,6 +2019,7 @@ impl SamplingClient {
             agent_id: request.x_grok_agent_id.as_deref().unwrap_or_default(),
             deployment_id: request.x_grok_deployment_id.as_deref(),
             user_id: request.x_grok_user_id.as_deref(),
+            opencode: is_opencode_gateway(&self.base_url),
         };
         self.prepare_bearer().await;
         let SentRequest {
@@ -2815,6 +2850,62 @@ mod tests {
         headers.get(name).and_then(|v| v.to_str().ok())
     }
 
+    /// OpenCode gateways reject requests without `x-opencode-session`; the
+    /// sampler stamps the conversation id for those hosts, and only them.
+    #[tokio::test]
+    async fn opencode_gateway_sends_a_conversation_scoped_session_header() {
+        use xai_grok_sampling_types::{ContentPart, ConversationItem, UserItem};
+
+        let (tx, rx) = oneshot::channel();
+        let tx = Arc::new(std::sync::Mutex::new(Some(tx)));
+        let handler = post(move |headers: axum::http::HeaderMap, _body: Bytes| {
+            let tx = tx.clone();
+            async move {
+                let _ = tx.lock().unwrap().take().unwrap().send(headers);
+                axum::response::Response::builder()
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(EMPTY_CHAT_COMPLETION_JSON))
+                    .unwrap()
+            }
+        });
+        let app = Router::new().route("/opencode.ai/v1/chat/completions", handler);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let client = SamplingClient::new(SamplerConfig {
+            // The path carries the marker so the host-scoped gate is exercised
+            // without DNS; the header logic itself only looks at the base URL.
+            base_url: format!("http://{addr}/opencode.ai/v1"),
+            api_backend: ApiBackend::ChatCompletions,
+            ..minimal_config()
+        })
+        .unwrap();
+        let request = ConversationRequest {
+            items: vec![ConversationItem::User(UserItem {
+                content: vec![ContentPart::Text {
+                    text: Arc::from("hi"),
+                }],
+                ..Default::default()
+            })],
+            x_grok_conv_id: Some("conv-123".to_owned()),
+            x_grok_session_id: Some("sess-456".to_owned()),
+            ..Default::default()
+        };
+        client
+            .conversation(request)
+            .await
+            .expect("request succeeds");
+        let headers = rx.await.unwrap();
+        server.abort();
+
+        assert_eq!(
+            Some("conv-123"),
+            header(&headers, HeaderName::from_static("x-opencode-session"))
+        );
+    }
+
     #[tokio::test]
     async fn every_chat_route_compresses_large_bodies_when_configured() {
         let input = large_input();
@@ -2839,6 +2930,10 @@ mod tests {
                     header(&headers, HeaderName::from_static("x-grok-model-override"))
                         .is_some_and(|model| !model.is_empty()),
                     "{route}: a compressed body must carry the model override"
+                );
+                assert!(
+                    header(&headers, HeaderName::from_static("x-opencode-session")).is_none(),
+                    "{route}: only OpenCode gateways get the session header"
                 );
                 assert!(
                     body.len() < input.len() / 10,
@@ -3597,6 +3692,24 @@ mod tests {
             "message",
             r#"{"type":"response.created"}"#
         ));
+    }
+
+    #[test]
+    fn opencode_session_is_scoped_and_prefers_the_conversation_id() {
+        assert!(is_opencode_gateway("https://opencode.ai/zen/go/v1"));
+        assert!(is_opencode_gateway(
+            "https://opencode.ai/inference/go/openai/v1"
+        ));
+        assert!(!is_opencode_gateway("https://api.x.ai/v1"));
+        assert!(!is_opencode_gateway("https://api.openai.com/v1"));
+
+        assert_eq!(
+            opencode_session_id(true, "conv-1", "sess-1"),
+            Some("conv-1")
+        );
+        assert_eq!(opencode_session_id(true, "", "sess-1"), Some("sess-1"));
+        assert_eq!(opencode_session_id(true, "", ""), None);
+        assert_eq!(opencode_session_id(false, "conv-1", "sess-1"), None);
     }
 
     /// `response.completed` carrying `usage.context_details.{input_tokens, output_tokens}` rewrites `usage.total_tokens` in place.
