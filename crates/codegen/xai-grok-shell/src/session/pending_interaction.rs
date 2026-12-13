@@ -119,27 +119,11 @@ impl Drop for PendingInteractionGuard {
 }
 
 fn session_dir_by_id(id: &str) -> Option<std::path::PathBuf> {
-    let root = crate::util::grok_home::grok_home().join("sessions");
-    fn walk(dir: &std::path::Path, id: &str, depth: u8) -> Option<std::path::PathBuf> {
-        if depth == 0 {
-            return None;
-        }
-        let entries = std::fs::read_dir(dir).ok()?;
-        for e in entries.flatten() {
-            let p = e.path();
-            if !p.is_dir() {
-                continue;
-            }
-            if p.file_name().and_then(|n| n.to_str()) == Some(id) {
-                return Some(p);
-            }
-            if let Some(hit) = walk(&p, id, depth - 1) {
-                return Some(hit);
-            }
-        }
-        None
-    }
-    walk(&root, id, 3)
+    // Reuse the session store's resolver so cwd encoding and relocation stay
+    // consistent with the rest of the shell instead of hand-rolling a walk.
+    crate::session::persistence::find_any_session_dir_by_id_result(id)
+        .ok()
+        .flatten()
 }
 
 fn write_pending_projection(session_id: &str, tool_call_id: &str) {

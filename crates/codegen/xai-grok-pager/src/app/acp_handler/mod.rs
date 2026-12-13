@@ -808,11 +808,6 @@ fn handle_config_changed(notif: &acp::ExtNotification, app: &mut AppView) -> boo
     affected
 }
 
-/// Handle an ACP `ext_method` request (blocking request that expects a response).
-///
-/// Dispatches on method string. Unknown methods get `method_not_found` error.
-/// The response sender is stashed (for `ask_user_question`) or replied to
-/// immediately (for unknown methods).
 fn handle_ext_method(ext: xai_acp_lib::AcpArgs<acp::ExtRequest>, app: &mut AppView) -> bool {
     match ext.request.method.as_ref() {
         "x.ai/ask_user_question" => handle_ask_user_question(ext, app),
