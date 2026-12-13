@@ -34,8 +34,8 @@ pub(super) struct TurnKnowledge {
 }
 
 const STOP: &[&str] = &[
-    "the", "and", "for", "are", "but", "not", "you", "was", "with", "this", "that", "from",
-    "have", "has", "how", "what", "when", "who", "why", "can", "please", "explain",
+    "the", "and", "for", "are", "but", "not", "you", "was", "with", "this", "that", "from", "have",
+    "has", "how", "what", "when", "who", "why", "can", "please", "explain",
 ];
 
 pub(super) fn tokenize(s: &str) -> BTreeSet<String> {
@@ -52,11 +52,7 @@ pub(super) fn jaccard(a: &BTreeSet<String>, b: &BTreeSet<String>) -> f64 {
     }
     let inter = a.intersection(b).count() as f64;
     let union = a.union(b).count() as f64;
-    if union == 0.0 {
-        0.0
-    } else {
-        inter / union
-    }
+    if union == 0.0 { 0.0 } else { inter / union }
 }
 
 fn project_slug(cwd: &str) -> String {
@@ -156,7 +152,9 @@ pub(super) fn load_topics(root: &Path, cwd: &str) -> Vec<TopicDoc> {
             if p.extension().and_then(|x| x.to_str()) != Some("md") {
                 continue;
             }
-            let Ok(text) = fs::read_to_string(&p) else { continue };
+            let Ok(text) = fs::read_to_string(&p) else {
+                continue;
+            };
             let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };
@@ -248,7 +246,9 @@ fn collect_markdown(root: &Path, cwd: &str) -> Vec<(String, String, String)> {
     }
     let mut out = Vec::new();
     for p in files {
-        let Ok(text) = fs::read_to_string(&p) else { continue };
+        let Ok(text) = fs::read_to_string(&p) else {
+            continue;
+        };
         if text.trim().is_empty() {
             continue;
         }
@@ -312,7 +312,9 @@ fn find_workstream_path(acp_id: &str) -> Option<PathBuf> {
         if p.file_name().and_then(|n| n.to_str()) == Some("index.json") {
             continue;
         }
-        let Ok(text) = fs::read_to_string(&p) else { continue };
+        let Ok(text) = fs::read_to_string(&p) else {
+            continue;
+        };
         let Ok(v) = serde_json::from_str::<Value>(&text) else {
             continue;
         };
@@ -354,10 +356,7 @@ pub(super) fn patch_workstream_topic(acp_id: &str, topic_id: &str, topic_label: 
         return;
     };
     obj.insert("topicId".into(), Value::String(topic_id.to_string()));
-    obj.insert(
-        "topicLabel".into(),
-        Value::String(topic_label.to_string()),
-    );
+    obj.insert("topicLabel".into(), Value::String(topic_label.to_string()));
     obj.insert(
         "updatedAt".into(),
         Value::String(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),

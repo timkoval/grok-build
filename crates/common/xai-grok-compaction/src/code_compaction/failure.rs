@@ -11,6 +11,7 @@ pub fn is_context_length_error(message: &str) -> bool {
     // Token-overflow prose with no stable code.
     m.contains("too long for this model")
         || m.contains("prompt is too long")
+        || m.contains("input exceeds the context window")
         || m.contains("maximum prompt length")
         || m.contains("maximum context length")
         // Provider request-body byte caps.
@@ -35,6 +36,7 @@ fn has_size_slug(m: &str) -> bool {
         "context_length_exceeded",
         "exceed_context_size_error",
         "payload_too_large",
+        "request_too_large",
     ]
     .iter()
     .any(|slug| is_anchored(m, slug))
@@ -68,6 +70,7 @@ mod tests {
         for msg in [
             "The text is too long for this model.",
             "The prompt is too long for this model's context window.",
+            "Your input exceeds the context window of this model. Please adjust your input and try again.",
             "prompt is too long: 250000 tokens > 200000 maximum",
             "exceeds the maximum prompt length",
             "This model's maximum context length is 128000 tokens",
@@ -87,6 +90,7 @@ mod tests {
             "Request too large",
             "compact failed: 413: Request too large",
             "API error (status 429 Too Many Requests): Request too large for model",
+            "request_too_large: request rejected",
         ] {
             assert!(is_context_length_error(msg), "should match: {msg}");
         }
@@ -108,6 +112,7 @@ mod tests {
             // Slugs echoed mid-prose (not at start / after ": ").
             "invalid_request_error: user asked what context_length_exceeded means",
             "invalid_request_error: docs mention the payload_too_large code",
+            "invalid_request_error: docs mention the request_too_large code",
             // A stray digit run next to an echoed phrase, but not the
             // rendered "413 <reason phrase>" adjacency.
             "invalid_request_error: line 413 of the doc mentions payload too large limits",

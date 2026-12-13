@@ -8,7 +8,7 @@
   # https://devenv.sh/languages/
   languages.rust = {
     enable = true;
-    # Single source of truth: rust-toolchain.toml (channel 1.92.0, components,
+    # Single source of truth: rust-toolchain.toml (channel, components,
     # targets, profile) is read via rust-overlay's fromRustupToolchainFile.
     # Do NOT set channel/version/components/targets here — devenv asserts they
     # are mutually exclusive with toolchainFile, and an explicit `components`
