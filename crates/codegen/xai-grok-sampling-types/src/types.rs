@@ -530,8 +530,11 @@ impl ToolCallFunction {
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Usage {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub prompt_tokens: u32,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub completion_tokens: u32,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub total_tokens: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_tokens_details: Option<PromptTokensDetails>,
@@ -545,21 +548,21 @@ pub struct Usage {
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]
 pub struct PromptTokensDetails {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub cached_tokens: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub audio_tokens: u32,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]
 pub struct CompletionTokensDetails {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub reasoning_tokens: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub audio_tokens: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub accepted_prediction_tokens: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub rejected_prediction_tokens: u32,
 }
 // ============ Streaming types ============
@@ -1693,5 +1696,36 @@ mod tests {
         let inner: &dyn TraceContext = &*cloned_trace;
         let downcast = inner.as_any().downcast_ref::<TestTrace>().unwrap();
         assert_eq!(downcast.0, "trace-data");
+    }
+
+    /// OpenCode Go's upstream route emits explicit `null` for unused usage
+    /// detail counters (`audio_tokens`, prediction tokens). `#[serde(default)]`
+    /// only covers missing fields, so the terminal usage chunk failed to parse.
+    #[test]
+    fn chat_chunk_usage_treats_null_counters_as_zero() {
+        let chunk = r#"{"id":"chatcmpl-6ca08b32","object":"chat.completion.chunk","created":1797409241,"model":"deepseek-v4.1-flash","choices":[],"usage":{"prompt_tokens":629161,"completion_tokens":463,"total_tokens":629624,"prompt_tokens_details":{"audio_tokens":null,"cached_tokens":0},"completion_tokens_details":{"accepted_prediction_tokens":null,"audio_tokens":null,"reasoning_tokens":229,"rejected_prediction_tokens":null},"cost":0}}"#;
+        let parsed: ChatCompletionChunk =
+            serde_json::from_str(chunk).expect("null usage counters must deserialize");
+        let usage = parsed.usage.expect("usage present");
+        assert_eq!(usage.total_tokens, 629_624);
+        let prompt = usage.prompt_tokens_details.expect("prompt details");
+        assert_eq!(prompt.audio_tokens, 0);
+        assert_eq!(prompt.cached_tokens, 0);
+        let completion = usage.completion_tokens_details.expect("completion details");
+        assert_eq!(completion.reasoning_tokens, 229);
+        assert_eq!(completion.audio_tokens, 0);
+        assert_eq!(completion.accepted_prediction_tokens, 0);
+        assert_eq!(completion.rejected_prediction_tokens, 0);
+    }
+
+    #[test]
+    fn chat_chunk_usage_treats_null_top_level_counters_as_zero() {
+        let chunk = r#"{"id":"c","object":"chat.completion.chunk","created":0,"model":"m","choices":[],"usage":{"prompt_tokens":null,"completion_tokens":null,"total_tokens":null}}"#;
+        let parsed: ChatCompletionChunk =
+            serde_json::from_str(chunk).expect("null top-level counters must deserialize");
+        let usage = parsed.usage.expect("usage present");
+        assert_eq!(usage.prompt_tokens, 0);
+        assert_eq!(usage.completion_tokens, 0);
+        assert_eq!(usage.total_tokens, 0);
     }
 }
